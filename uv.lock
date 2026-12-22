@@ -681,7 +681,7 @@ provides-extras = ["legacy"]
 
 [[package]]
 name = "genrecon-cuda-env"
-version = "0.1.0"
+version = "0.1.1"
 source = { directory = "cuda_env" }
 
 [[package]]

@@ -66,6 +66,14 @@ def _ensure_symlink(target, link):
         return
     try:
         link.symlink_to(target)
+        return
+    except OSError:
+        pass
+    source = Path(target)
+    try:
+        if source.is_file():
+            link.write_bytes(source.read_bytes())
+            link.chmod(source.stat().st_mode)
     except OSError:
         pass
 
@@ -101,6 +109,36 @@ def _find_libcuda():
         if candidate.exists():
             return candidate
     return None
+
+
+def _expose_pip_cuda_sdk(cuda_home):
+    nvidia_root = cuda_home.parent
+    include_dst = cuda_home / "include"
+    lib_dst = cuda_home / "lib"
+    include_dst.mkdir(parents=True, exist_ok=True)
+    lib_dst.mkdir(parents=True, exist_ok=True)
+
+    for package_dir in nvidia_root.iterdir():
+        if not package_dir.is_dir() or package_dir.name in {"cu11", "cu12", "cu13"}:
+            continue
+
+        include_src = package_dir / "include"
+        if include_src.is_dir():
+            for item in include_src.iterdir():
+                if item.name == "__init__.py":
+                    continue
+                _ensure_symlink(item, include_dst / item.name)
+            for key in ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"):
+                _prepend_env(key, str(include_src))
+
+        lib_src = package_dir / "lib"
+        if lib_src.is_dir():
+            for item in lib_src.iterdir():
+                if item.name == "__init__.py" or item.suffix == ".py":
+                    continue
+                _ensure_symlink(item, lib_dst / item.name)
+            _prepend_env("LIBRARY_PATH", str(lib_src))
+            _prepend_env("LD_LIBRARY_PATH", str(lib_src))
 
 
 def _prepare_linker_libs(cuda_home):
@@ -192,6 +230,9 @@ def _configure_cuda_home(cuda_home):
     os.environ["CUDA_HOME"] = str(cuda_home)
     os.environ["CUDA_PATH"] = str(cuda_home)
     _prepend_env("PATH", str(cuda_home / "bin"))
+
+    if cuda_home.name in {"cu12", "cu13"}:
+        _expose_pip_cuda_sdk(cuda_home)
 
     include_dir = cuda_home / "include"
     if include_dir.is_dir():

@@ -103,7 +103,7 @@ setup(
                 EIGEN_ROOT,
             ],
             extra_compile_args={
-                "cxx": ["-O3", "-std=c++17"],
+                "cxx": ["-O3", "-g0", "-std=c++17"],
                 "nvcc": ["-O3", "-std=c++17"] + cc_flag,
             },
         )

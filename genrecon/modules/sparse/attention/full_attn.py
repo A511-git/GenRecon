@@ -213,6 +213,24 @@ def sparse_scaled_dot_product_attention(*args, **kwargs):
             )
         elif num_all_args == 3:
             out = flash_attn.flash_attn_varlen_func(q, k, v, cu_seqlens_q, cu_seqlens_kv, max(q_seqlen), max(kv_seqlen))
+    elif config.ATTN == "sdpa":
+        if "sdpa" not in globals():
+            from torch.nn.functional import scaled_dot_product_attention as sdpa
+        if num_all_args == 1:
+            q, k, v = qkv.unbind(dim=1)
+        elif num_all_args == 2:
+            k, v = kv.unbind(dim=1)
+        outs = []
+        q_start = 0
+        kv_start = 0
+        for q_len, kv_len in zip(q_seqlen, kv_seqlen):
+            q_i = q[q_start : q_start + q_len].permute(1, 0, 2).unsqueeze(0)
+            k_i = k[kv_start : kv_start + kv_len].permute(1, 0, 2).unsqueeze(0)
+            v_i = v[kv_start : kv_start + kv_len].permute(1, 0, 2).unsqueeze(0)
+            outs.append(sdpa(q_i, k_i, v_i).squeeze(0).permute(1, 0, 2))
+            q_start += q_len
+            kv_start += kv_len
+        out = torch.cat(outs, dim=0)
     elif config.ATTN == "flash_attn_3":
         if "flash_attn_3" not in globals():
             import flash_attn_interface as flash_attn_3

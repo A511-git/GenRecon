@@ -5,6 +5,17 @@ DEBUG = False
 ATTN = "flash_attn"
 
 
+def _default_attn_backend():
+    try:
+        import torch
+
+        if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8:
+            return "sdpa"
+    except Exception:
+        pass
+    return "flash_attn"
+
+
 def __from_env():
     import os
 
@@ -18,6 +29,7 @@ def __from_env():
     if env_sparse_attn_backend is None:
         env_sparse_attn_backend = os.environ.get("ATTN_BACKEND")
 
+    ATTN = _default_attn_backend()
     if env_sparse_conv_backend is not None and env_sparse_conv_backend in [
         "none",
         "spconv",
@@ -27,7 +39,12 @@ def __from_env():
         CONV = env_sparse_conv_backend
     if env_sparse_debug is not None:
         DEBUG = env_sparse_debug == "1"
-    if env_sparse_attn_backend is not None and env_sparse_attn_backend in ["xformers", "flash_attn", "flash_attn_3"]:
+    if env_sparse_attn_backend is not None and env_sparse_attn_backend in [
+        "xformers",
+        "flash_attn",
+        "flash_attn_3",
+        "sdpa",
+    ]:
         ATTN = env_sparse_attn_backend
 
     print(f"[SPARSE] Conv backend: {CONV}; Attention backend: {ATTN}")
@@ -46,6 +63,6 @@ def set_debug(debug: bool):
     DEBUG = debug
 
 
-def set_attn_backend(backend: Literal["xformers", "flash_attn"]):
+def set_attn_backend(backend: Literal["xformers", "flash_attn", "sdpa"]):
     global ATTN
     ATTN = backend

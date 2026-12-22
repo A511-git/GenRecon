@@ -112,7 +112,12 @@ flex-gemm = ["torch==2.10.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env
 o-voxel = ["torch==2.10.0", "setuptools", "wheel", "ninja", "numpy", "genrecon-cuda-env"]
 
 [tool.uv.extra-build-variables]
-flash-attn = { FLASH_ATTN_CUDA_ARCHS = "80;90" }
+flash-attn = { MAX_JOBS = "1", NVCC_THREADS = "1" }
+nvdiffrast = { MAX_JOBS = "1", NVCC_THREADS = "1" }
+nvdiffrec-render = { MAX_JOBS = "1", NVCC_THREADS = "1" }
+cumesh = { MAX_JOBS = "1", NVCC_THREADS = "1" }
+flex-gemm = { MAX_JOBS = "1", NVCC_THREADS = "1" }
+o-voxel = { MAX_JOBS = "1", NVCC_THREADS = "1" }
 
 [[tool.uv.dependency-metadata]]
 name = "nvdiffrast"

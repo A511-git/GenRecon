@@ -62,6 +62,8 @@ def calc_window_partition(
             ).int(),
             "max_seqlen": torch.max(seq_lens),
         }
+    else:
+        attn_func_args = {}
 
     return fwd_indices, bwd_indices, seq_lens, attn_func_args
 
@@ -118,6 +120,21 @@ def sparse_windowed_scaled_dot_product_self_attention(
         if "flash_attn" not in globals():
             import flash_attn
         out = flash_attn.flash_attn_varlen_qkvpacked_func(qkv_feats, **attn_func_args)  # [M, H, C]
+    elif config.ATTN == "sdpa":
+        from torch.nn.functional import scaled_dot_product_attention as sdpa
+
+        q, k, v = qkv_feats.unbind(dim=1)
+        outs = []
+        start = 0
+        for seq_len in seq_lens.tolist():
+            q_i = q[start : start + seq_len].permute(1, 0, 2).unsqueeze(0)
+            k_i = k[start : start + seq_len].permute(1, 0, 2).unsqueeze(0)
+            v_i = v[start : start + seq_len].permute(1, 0, 2).unsqueeze(0)
+            outs.append(sdpa(q_i, k_i, v_i).squeeze(0).permute(1, 0, 2))
+            start += seq_len
+        out = torch.cat(outs, dim=0)
+    else:
+        raise ValueError(f"Unknown attention module: {config.ATTN}")
 
     out = out[bwd_indices]  # [T, H, C]
 
@@ -201,6 +218,23 @@ def sparse_windowed_scaled_dot_product_cross_attention(
             max_seqlen_q=q_attn_func_args["max_seqlen"],
             max_seqlen_k=kv_attn_func_args["max_seqlen"],
         )  # [M, H, C]
+    elif config.ATTN == "sdpa":
+        from torch.nn.functional import scaled_dot_product_attention as sdpa
+
+        k, v = kv_feats.unbind(dim=1)
+        outs = []
+        q_start = 0
+        kv_start = 0
+        for q_len, kv_len in zip(q_seq_lens.tolist(), kv_seq_lens.tolist()):
+            q_i = q_feats[q_start : q_start + q_len].permute(1, 0, 2).unsqueeze(0)
+            k_i = k[kv_start : kv_start + kv_len].permute(1, 0, 2).unsqueeze(0)
+            v_i = v[kv_start : kv_start + kv_len].permute(1, 0, 2).unsqueeze(0)
+            outs.append(sdpa(q_i, k_i, v_i).squeeze(0).permute(1, 0, 2))
+            q_start += q_len
+            kv_start += kv_len
+        out = torch.cat(outs, dim=0)
+    else:
+        raise ValueError(f"Unknown attention module: {config.ATTN}")
 
     out = out[q_bwd_indices]  # [T, H, C]
 

@@ -2,6 +2,36 @@ import os
 import sysconfig
 from pathlib import Path
 
+# Colab RAM is tight; compiling several Eigen/CUDA files at once gets cc1plus killed.
+os.environ.setdefault("MAX_JOBS", "1")
+os.environ.setdefault("NVCC_THREADS", "1")
+
+
+def _detect_compute_cap():
+    try:
+        import subprocess
+
+        output = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    caps = [line.strip() for line in output.splitlines() if line.strip()]
+    return caps[0] if caps else None
+
+
+def _configure_cuda_arch():
+    compute_cap = _detect_compute_cap()
+    if not compute_cap:
+        return
+    os.environ.setdefault("TORCH_CUDA_ARCH_LIST", compute_cap)
+    os.environ.setdefault("FLASH_ATTN_CUDA_ARCHS", compute_cap.replace(".", ""))
+
+
+_configure_cuda_arch()
+
 
 def _prepend_env(key, value):
     current = os.environ.get(key, "")

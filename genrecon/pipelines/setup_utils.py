@@ -11,7 +11,7 @@ from easydict import EasyDict as edict
 
 from .. import models as trellis_models
 from ..modules import image_feature_extractor
-from ..modules.utils import convert_module_to
+from ..modules.utils import convert_module_to, resolve_reduced_dtype
 from ..utils.model_wrapper_utils import build_single_model
 from . import samplers
 
@@ -245,7 +245,7 @@ def load_slat_stage(
 def build_and_load_model(flow_cfg: dict, ckpt_path: str) -> tuple[nn.Module, dict]:
     model = build_single_model(edict(flow_cfg))
     load_report = load_state_dict_flexible(model, ckpt_path)
-    coerce_model_to_bfloat16(model)
+    coerce_model_to_reduced_dtype(model)
     align_model_dtype_modules(model)
     return model.eval(), load_report
 
@@ -364,14 +364,17 @@ def load_state_dict_flexible(model: nn.Module, ckpt_path: str) -> dict:
     return report
 
 
-def coerce_model_to_bfloat16(model: nn.Module) -> None:
+def coerce_model_to_reduced_dtype(model: nn.Module) -> None:
+    dtype = resolve_reduced_dtype(torch.bfloat16)
     convert_to = getattr(model, "convert_to", None)
     if callable(convert_to):
-        convert_to(torch.bfloat16)
+        convert_to(dtype)
     elif hasattr(model, "dtype"):
-        model.dtype = torch.bfloat16
+        model.dtype = dtype
     else:
-        raise ValueError(f"Model {type(model).__name__} does not expose dtype/convert_to for bf16 coercion.")
+        raise ValueError(
+            f"Model {type(model).__name__} does not expose dtype/convert_to for reduced-precision coercion."
+        )
 
 
 def align_model_dtype_modules(model: nn.Module) -> None:

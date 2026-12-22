@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "genrecon"
+version = "0.1.0"
+description = "GenRecon: Bridging Generative Priors for Multi-View 3D Scene Reconstruction"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Katharina Schmid" },
+]
+dependencies = [
+    "torch==2.6.0",
+    "torchvision==0.21.0",
+    "numpy",
+    "pillow",
+    "opencv-python-headless",
+    "trimesh",
+    "tqdm",
+    "easydict",
+    "transformers==4.57.3",
+    "huggingface_hub",
+    "safetensors",
+    "pandas",
+    "matplotlib",
+    "open3d",
+    "imageio",
+    "imageio-ffmpeg",
+    "plyfile",
+    "zstandard",
+    "lpips",
+    "tensorboard",
+    "ninja",
+    "utils3d @ git+https://github.com/EasternJournalist/utils3d.git@9a4eb15e4021b67b12c460c7057d642626897ec8",
+]
+
+[project.optional-dependencies]
+flash-attn = [
+    "flash-attn==2.7.3",
+]
+legacy = [
+    "gradio==6.0.1",
+    "kornia",
+    "timm",
+]
+
+[project.urls]
+Homepage = "https://kasothaphie.github.io/GenRecon/"
+Paper = "https://arxiv.org/abs/2605.23888"
+
+[tool.setuptools.packages.find]
+include = ["genrecon*", "inference*"]
+namespaces = true
+
+[tool.setuptools]
+include-package-data = true

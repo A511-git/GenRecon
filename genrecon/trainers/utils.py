@@ -8,16 +8,9 @@ from torch._utils import _flatten_dense_tensors, _unflatten_dense_tensors
 
 
 def str_to_dtype(dtype_str: str):
-    return {
-        "f16": torch.float16,
-        "fp16": torch.float16,
-        "float16": torch.float16,
-        "bf16": torch.bfloat16,
-        "bfloat16": torch.bfloat16,
-        "f32": torch.float32,
-        "fp32": torch.float32,
-        "float32": torch.float32,
-    }[dtype_str]
+    from ..modules.utils import str_to_dtype as resolve_str_to_dtype
+
+    return resolve_str_to_dtype(dtype_str)
 
 
 def make_master_params(model_params):

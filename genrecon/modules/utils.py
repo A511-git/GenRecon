@@ -3,6 +3,8 @@ import torch.nn as nn
 
 from ..modules import sparse as sp
 
+_BF16_FALLBACK_LOGGED = False
+
 MIX_PRECISION_MODULES = (
     nn.Conv1d,
     nn.Conv2d,
@@ -62,8 +64,28 @@ def manual_cast(tensor, dtype):
     return tensor
 
 
+def bf16_supported() -> bool:
+    """Return True when CUDA is available and the device supports bfloat16."""
+    return bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported())
+
+
+def resolve_reduced_dtype(requested: torch.dtype) -> torch.dtype:
+    """
+    Keep the requested dtype, except map bfloat16 to float16 when bf16 is unavailable.
+    """
+    global _BF16_FALLBACK_LOGGED
+    if requested != torch.bfloat16:
+        return requested
+    if bf16_supported():
+        return torch.bfloat16
+    if not _BF16_FALLBACK_LOGGED:
+        print("[dtype] bfloat16 is unavailable; falling back to float16")
+        _BF16_FALLBACK_LOGGED = True
+    return torch.float16
+
+
 def str_to_dtype(dtype_str: str):
-    return {
+    dtype = {
         "f16": torch.float16,
         "fp16": torch.float16,
         "float16": torch.float16,
@@ -73,3 +95,4 @@ def str_to_dtype(dtype_str: str):
         "fp32": torch.float32,
         "float32": torch.float32,
     }[dtype_str]
+    return resolve_reduced_dtype(dtype)

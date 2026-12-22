@@ -161,8 +161,10 @@ class VarLenTensor:
         return self.replace(new_feats)
 
     def half(self) -> "VarLenTensor":
-        new_feats = self.feats.half()
-        return self.replace(new_feats)
+        return self.to(torch.float16)
+
+    def bfloat16(self) -> "VarLenTensor":
+        return self.to(torch.bfloat16)
 
     def float(self) -> "VarLenTensor":
         new_feats = self.feats.float()
@@ -638,8 +640,10 @@ class SparseTensor(VarLenTensor):
         return self.replace(new_feats, new_coords)
 
     def half(self) -> "SparseTensor":
-        new_feats = self.feats.half()
-        return self.replace(new_feats)
+        return self.to(torch.float16)
+
+    def bfloat16(self) -> "SparseTensor":
+        return self.to(torch.bfloat16)
 
     def float(self) -> "SparseTensor":
         new_feats = self.feats.float()

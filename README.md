@@ -39,6 +39,13 @@ cd GenRecon
 
 2. Set up environment
 
+For Colab or any CUDA 13 machine, install with uv. This uses Python 3.12 and a
+CUDA 13.0 PyTorch build so the local CUDA extensions can compile:
+
+```sh
+uv sync
+```
+
 The simplest path is the bundled setup script, which creates the conda env and
 installs PyTorch, Flash-Attention, and all CUDA extensions. It expects a working
 CUDA toolkit on your system, so set `CUDA_HOME` (and your GPU architecture)

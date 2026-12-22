@@ -13,8 +13,8 @@ authors = [
     { name = "Katharina Schmid" },
 ]
 dependencies = [
-    "torch==2.6.0",
-    "torchvision==0.21.0",
+    "torch==2.10.0",
+    "torchvision==0.25.0",
     "numpy",
     "pillow",
     "opencv-python-headless",
@@ -37,8 +37,10 @@ dependencies = [
     "setuptools>=64",
     "wheel",
     "packaging",
+    "einops",
+    "psutil",
     "utils3d @ git+https://github.com/EasternJournalist/utils3d.git@9a4eb15e4021b67b12c460c7057d642626897ec8",
-    "flash-attn==2.7.3",
+    "flash-attn==2.8.3",
     "nvdiffrast",
     "nvdiffrec-render",
     "cumesh",
@@ -68,11 +70,25 @@ namespaces = true
 include-package-data = true
 
 [tool.uv.sources]
+torch = [
+    { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+torchvision = [
+    { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+flash-attn = [
+    { url = "https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu13torch2.10cxx11abiTRUE-cp312-cp312-linux_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64' and python_version == '3.12'" },
+]
 nvdiffrast = { git = "https://github.com/NVlabs/nvdiffrast.git", tag = "v0.4.0" }
 nvdiffrec-render = { git = "https://github.com/JeffreyXiang/nvdiffrec.git", branch = "renderutils" }
 cumesh = { git = "https://github.com/JeffreyXiang/CuMesh.git" }
 flex-gemm = { git = "https://github.com/JeffreyXiang/FlexGEMM.git" }
 o-voxel = { path = "o-voxel" }
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
 
 [tool.uv]
 no-build-isolation-package = [
@@ -85,12 +101,15 @@ no-build-isolation-package = [
 ]
 
 [tool.uv.extra-build-dependencies]
-flash-attn = ["torch==2.6.0", "setuptools", "wheel", "ninja", "packaging"]
-nvdiffrast = ["torch==2.6.0", "setuptools", "wheel", "ninja"]
-nvdiffrec-render = ["torch==2.6.0", "setuptools", "wheel", "ninja"]
-cumesh = ["torch==2.6.0", "setuptools", "wheel", "ninja"]
-flex-gemm = ["torch==2.6.0", "setuptools", "wheel", "ninja"]
-o-voxel = ["torch==2.6.0", "setuptools", "wheel", "ninja", "numpy"]
+flash-attn = ["torch==2.10.0", "setuptools", "wheel", "ninja", "packaging", "psutil"]
+nvdiffrast = ["torch==2.10.0", "setuptools", "wheel", "ninja"]
+nvdiffrec-render = ["torch==2.10.0", "setuptools", "wheel", "ninja"]
+cumesh = ["torch==2.10.0", "setuptools", "wheel", "ninja"]
+flex-gemm = ["torch==2.10.0", "setuptools", "wheel", "ninja"]
+o-voxel = ["torch==2.10.0", "setuptools", "wheel", "ninja", "numpy"]
+
+[tool.uv.extra-build-variables]
+flash-attn = { FLASH_ATTN_CUDA_ARCHS = "80;90" }
 
 [[tool.uv.dependency-metadata]]
 name = "nvdiffrast"
@@ -104,5 +123,5 @@ requires-dist = ["torch"]
 
 [[tool.uv.dependency-metadata]]
 name = "flash-attn"
-version = "2.7.3"
+version = "2.8.3"
 requires-dist = ["torch", "einops"]

@@ -319,16 +319,43 @@ def extract_output_resolution(train_cfg: dict, flow_cfg: dict) -> int:
     return output_resolution
 
 
+_PUBLISHED_CKPT_CONFIGS = {
+    "sparse_structure.pt": os.path.join("configs", "gen", "ss_flow_img", "genrecon.json"),
+    "shape_slat.pt": os.path.join("configs", "gen", "slat_flow_img2shape", "genrecon_512.json"),
+    "texture_slat.pt": os.path.join("configs", "gen", "slat_flow_imgshape2tex", "genrecon_512.json"),
+}
+
+
+def _repo_root() -> str:
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+def _candidate_train_configs(ckpt_path: str) -> list[str]:
+    ckpt_path = os.path.abspath(ckpt_path)
+    ckpt_dir = os.path.dirname(ckpt_path)
+    candidates = [
+        os.path.join(os.path.dirname(ckpt_dir), "config.json"),
+        os.path.join(ckpt_dir, "config.json"),
+    ]
+    published = _PUBLISHED_CKPT_CONFIGS.get(os.path.basename(ckpt_path))
+    if published is not None:
+        candidates.append(os.path.join(_repo_root(), published))
+        candidates.append(os.path.join(os.getcwd(), published))
+    return candidates
+
+
 def load_train_config(ckpt_path: str, train_config_path: str | None = None) -> dict:
     if train_config_path is not None:
         config_path = train_config_path
+        searched = [config_path]
     else:
-        ckpt_dir = os.path.dirname(os.path.abspath(ckpt_path))
-        run_dir = os.path.dirname(ckpt_dir)
-        config_path = os.path.join(run_dir, "config.json")
+        searched = _candidate_train_configs(ckpt_path)
+        config_path = next((path for path in searched if os.path.exists(path)), searched[0])
 
     if not os.path.exists(config_path):
-        raise FileNotFoundError(f"Training config not found: {config_path}")
+        raise FileNotFoundError(
+            "Training config not found. Searched: " + ", ".join(searched)
+        )
     with open(config_path, "r") as f:
         return json.load(f)
 

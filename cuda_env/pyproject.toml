@@ -6,13 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "genrecon-cuda-env"
 version = "0.1.0"
 description = "Point GenRecon CUDA extension builds at the uv venv toolkit"
-requires-python = ">=3.10"
-dependencies = [
-    "nvidia-cuda-nvcc==13.0.88; sys_platform == 'linux'",
-    "nvidia-cuda-crt==13.0.88; sys_platform == 'linux'",
-    "nvidia-nvvm==13.0.88; sys_platform == 'linux'",
-    "nvidia-cuda-cccl==13.0.85; sys_platform == 'linux'",
-]
+requires-python = "==3.10.*"
+dependencies = []
 
 [tool.setuptools]
 py-modules = ["sitecustomize"]

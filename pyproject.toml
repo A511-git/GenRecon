@@ -7,14 +7,14 @@ name = "genrecon"
 version = "0.1.0"
 description = "GenRecon: Bridging Generative Priors for Multi-View 3D Scene Reconstruction"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = "==3.10.*"
 license = { file = "LICENSE" }
 authors = [
     { name = "Katharina Schmid" },
 ]
 dependencies = [
-    "torch==2.10.0",
-    "torchvision==0.25.0",
+    "torch==2.11.0",
+    "torchvision==0.26.0",
     "numpy",
     "pillow",
     "opencv-python-headless",
@@ -72,24 +72,36 @@ include-package-data = true
 
 [tool.uv.sources]
 torch = [
-    { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { index = "pytorch-cu128", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
 torchvision = [
-    { index = "pytorch-cu130", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { index = "pytorch-cu128", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
 flash-attn = [
-    { url = "https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu13torch2.10cxx11abiTRUE-cp312-cp312-linux_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64' and python_version == '3.12'" },
+    { url = "https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.9.4/flash_attn-2.8.3+cu128torch2.11-cp310-cp310-linux_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
 ]
-nvdiffrast = { git = "https://github.com/NVlabs/nvdiffrast.git", tag = "v0.4.0" }
+nvdiffrast = [
+    { url = "https://raw.githubusercontent.com/A511-git/inspace/main/wheels/nvdiffrast-0.4.0-cp310-cp310-linux_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+    { git = "https://github.com/NVlabs/nvdiffrast.git", tag = "v0.4.0", marker = "sys_platform != 'linux' or platform_machine != 'x86_64'" },
+]
 nvdiffrec-render = { git = "https://github.com/JeffreyXiang/nvdiffrec.git", branch = "renderutils" }
-cumesh = { git = "https://github.com/JeffreyXiang/CuMesh.git" }
-flex-gemm = { git = "https://github.com/JeffreyXiang/FlexGEMM.git" }
-o-voxel = { path = "o-voxel" }
+cumesh = [
+    { url = "https://raw.githubusercontent.com/A511-git/inspace/main/wheels/cumesh-0.0.1-cp310-cp310-linux_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+    { git = "https://github.com/JeffreyXiang/CuMesh.git", marker = "sys_platform != 'linux' or platform_machine != 'x86_64'" },
+]
+flex-gemm = [
+    { url = "https://raw.githubusercontent.com/A511-git/inspace/main/wheels/flex_gemm-1.0.0-cp310-cp310-linux_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+    { git = "https://github.com/JeffreyXiang/FlexGEMM.git", marker = "sys_platform != 'linux' or platform_machine != 'x86_64'" },
+]
+o-voxel = [
+    { url = "https://raw.githubusercontent.com/A511-git/inspace/main/wheels/o_voxel-0.0.1-cp310-cp310-linux_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+    { path = "o-voxel", marker = "sys_platform != 'linux' or platform_machine != 'x86_64'" },
+]
 genrecon-cuda-env = { path = "cuda_env" }
 
 [[tool.uv.index]]
-name = "pytorch-cu130"
-url = "https://download.pytorch.org/whl/cu130"
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
 explicit = true
 
 [tool.uv]
@@ -104,12 +116,12 @@ no-build-isolation-package = [
 ]
 
 [tool.uv.extra-build-dependencies]
-flash-attn = ["torch==2.10.0", "setuptools", "wheel", "ninja", "packaging", "psutil", "genrecon-cuda-env"]
-nvdiffrast = ["torch==2.10.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env"]
-nvdiffrec-render = ["torch==2.10.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env"]
-cumesh = ["torch==2.10.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env"]
-flex-gemm = ["torch==2.10.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env"]
-o-voxel = ["torch==2.10.0", "setuptools", "wheel", "ninja", "numpy", "genrecon-cuda-env"]
+flash-attn = ["torch==2.11.0", "setuptools", "wheel", "ninja", "packaging", "psutil", "genrecon-cuda-env"]
+nvdiffrast = ["torch==2.11.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env"]
+nvdiffrec-render = ["torch==2.11.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env"]
+cumesh = ["torch==2.11.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env"]
+flex-gemm = ["torch==2.11.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env"]
+o-voxel = ["torch==2.11.0", "setuptools", "wheel", "ninja", "numpy", "genrecon-cuda-env"]
 
 [tool.uv.extra-build-variables]
 flash-attn = { MAX_JOBS = "1", NVCC_THREADS = "1" }

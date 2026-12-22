@@ -1,10 +1,55 @@
 import os
+import shutil
+import tarfile
+import tempfile
+import urllib.request
 
 from setuptools import setup
 from torch.utils.cpp_extension import IS_HIP_EXTENSION, BuildExtension, CUDAExtension
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BUILD_TARGET = os.environ.get("BUILD_TARGET", "auto")
+EIGEN_COMMIT = "21e4582d1739107337a03460c81412981130373e"
+EIGEN_URL = (
+    "https://gitlab.com/libeigen/eigen/-/archive/"
+    f"{EIGEN_COMMIT}/eigen-{EIGEN_COMMIT}.tar.gz"
+)
+
+
+def ensure_eigen():
+    eigen_root = os.path.join(ROOT, "third_party", "eigen")
+    header = os.path.join(eigen_root, "Eigen", "Dense")
+    if os.path.isfile(header):
+        return eigen_root
+
+    os.makedirs(eigen_root, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = os.path.join(tmp, "eigen.tar.gz")
+        urllib.request.urlretrieve(EIGEN_URL, archive)
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(tmp)
+        extracted = None
+        for name in os.listdir(tmp):
+            candidate = os.path.join(tmp, name)
+            if os.path.isfile(os.path.join(candidate, "Eigen", "Dense")):
+                extracted = candidate
+                break
+        if extracted is None:
+            raise RuntimeError("Eigen headers were not found in the downloaded archive")
+        for name in os.listdir(extracted):
+            src = os.path.join(extracted, name)
+            dst = os.path.join(eigen_root, name)
+            if os.path.exists(dst):
+                if os.path.isdir(dst) and not os.listdir(dst):
+                    os.rmdir(dst)
+                else:
+                    continue
+            shutil.move(src, dst)
+
+    if not os.path.isfile(header):
+        raise RuntimeError(f"Eigen headers are missing at {header}")
+    return eigen_root
+
 
 if BUILD_TARGET == "auto":
     if IS_HIP_EXTENSION:
@@ -22,6 +67,8 @@ if not IS_HIP:
 else:
     archs = os.getenv("GPU_ARCHS", "native").split(";")
     cc_flag = [f"--offload-arch={arch}" for arch in archs]
+
+EIGEN_ROOT = ensure_eigen()
 
 setup(
     name="o_voxel",
@@ -53,7 +100,7 @@ setup(
                 "src/ext.cpp",
             ],
             include_dirs=[
-                os.path.join(ROOT, "third_party/eigen"),
+                EIGEN_ROOT,
             ],
             extra_compile_args={
                 "cxx": ["-O3", "-std=c++17"],

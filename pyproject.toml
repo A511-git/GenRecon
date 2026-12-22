@@ -46,6 +46,7 @@ dependencies = [
     "cumesh",
     "flex-gemm",
     "o-voxel",
+    "genrecon-cuda-env",
 ]
 
 [project.optional-dependencies]
@@ -84,6 +85,7 @@ nvdiffrec-render = { git = "https://github.com/JeffreyXiang/nvdiffrec.git", bran
 cumesh = { git = "https://github.com/JeffreyXiang/CuMesh.git" }
 flex-gemm = { git = "https://github.com/JeffreyXiang/FlexGEMM.git" }
 o-voxel = { path = "o-voxel" }
+genrecon-cuda-env = { path = "cuda_env" }
 
 [[tool.uv.index]]
 name = "pytorch-cu130"
@@ -91,6 +93,7 @@ url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [tool.uv]
+python-preference = "only-managed"
 no-build-isolation-package = [
     "flash-attn",
     "nvdiffrast",
@@ -101,12 +104,12 @@ no-build-isolation-package = [
 ]
 
 [tool.uv.extra-build-dependencies]
-flash-attn = ["torch==2.10.0", "setuptools", "wheel", "ninja", "packaging", "psutil"]
-nvdiffrast = ["torch==2.10.0", "setuptools", "wheel", "ninja"]
-nvdiffrec-render = ["torch==2.10.0", "setuptools", "wheel", "ninja"]
-cumesh = ["torch==2.10.0", "setuptools", "wheel", "ninja"]
-flex-gemm = ["torch==2.10.0", "setuptools", "wheel", "ninja"]
-o-voxel = ["torch==2.10.0", "setuptools", "wheel", "ninja", "numpy"]
+flash-attn = ["torch==2.10.0", "setuptools", "wheel", "ninja", "packaging", "psutil", "genrecon-cuda-env"]
+nvdiffrast = ["torch==2.10.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env"]
+nvdiffrec-render = ["torch==2.10.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env"]
+cumesh = ["torch==2.10.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env"]
+flex-gemm = ["torch==2.10.0", "setuptools", "wheel", "ninja", "genrecon-cuda-env"]
+o-voxel = ["torch==2.10.0", "setuptools", "wheel", "ninja", "numpy", "genrecon-cuda-env"]
 
 [tool.uv.extra-build-variables]
 flash-attn = { FLASH_ATTN_CUDA_ARCHS = "80;90" }

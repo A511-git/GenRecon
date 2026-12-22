@@ -39,8 +39,9 @@ cd GenRecon
 
 2. Set up environment
 
-For Colab or any CUDA 13 machine, install with uv. This uses Python 3.12 and a
-CUDA 13.0 PyTorch build so the local CUDA extensions can compile:
+For Colab or any CUDA 13 machine, install with uv. This creates a fresh venv
+with its own Python 3.12, CUDA 13.0 PyTorch, and CUDA compiler, then builds the
+local extensions:
 
 ```sh
 uv sync

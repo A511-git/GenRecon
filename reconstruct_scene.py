@@ -26,6 +26,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+from genrecon.download_ckpts import ensure_default_checkpoints
 from genrecon.pipelines.full_scene_images_to_3d import FullSceneImagesTo3DPipeline
 from inference.get_chunks import (
     IphoneChunker,
@@ -166,9 +167,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", required=True, choices=list(MODES))
     parser.add_argument("--path", required=True)
     parser.add_argument("--output_path", required=True)
-    parser.add_argument("--ss_ckpt", default=None)
-    parser.add_argument("--shape_ckpt", default=None)
-    parser.add_argument("--tex_ckpt", default=None)
+    parser.add_argument(
+        "--ss_ckpt",
+        default=None,
+        help="Sparse-structure checkpoint. Defaults to ckpts/sparse_structure.pt and downloads it if missing.",
+    )
+    parser.add_argument(
+        "--shape_ckpt",
+        default=None,
+        help="Shape SLat checkpoint. Defaults to ckpts/shape_slat.pt and downloads it if missing.",
+    )
+    parser.add_argument(
+        "--tex_ckpt",
+        default=None,
+        help="Texture SLat checkpoint. Defaults to ckpts/texture_slat.pt and downloads it if missing.",
+    )
     parser.add_argument("--pipeline", choices=["512"], default="512")
     parser.add_argument(
         "--pipeline_config",
@@ -297,13 +310,14 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
 
-    missing = [
-        n
-        for n, v in [("--ss_ckpt", args.ss_ckpt), ("--shape_ckpt", args.shape_ckpt), ("--tex_ckpt", args.tex_ckpt)]
-        if v is None
-    ]
-    if missing:
-        parser.error(f"{', '.join(missing)} required.")
+    ss_ckpt, shape_ckpt, tex_ckpt = ensure_default_checkpoints(
+        args.ss_ckpt,
+        args.shape_ckpt,
+        args.tex_ckpt,
+    )
+    args.ss_ckpt = str(ss_ckpt)
+    args.shape_ckpt = str(shape_ckpt)
+    args.tex_ckpt = str(tex_ckpt)
 
     if args.validation_crop_idx is not None and args.mode != "Sage_gt":
         parser.error("--validation_crop_idx is only supported for --mode Sage_gt.")

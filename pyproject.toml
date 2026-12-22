@@ -34,18 +34,27 @@ dependencies = [
     "lpips",
     "tensorboard",
     "ninja",
+    "setuptools>=64",
+    "wheel",
+    "packaging",
     "utils3d @ git+https://github.com/EasternJournalist/utils3d.git@9a4eb15e4021b67b12c460c7057d642626897ec8",
+    "flash-attn==2.7.3",
+    "nvdiffrast",
+    "nvdiffrec-render",
+    "cumesh",
+    "flex-gemm",
+    "o-voxel",
 ]
 
 [project.optional-dependencies]
-flash-attn = [
-    "flash-attn==2.7.3",
-]
 legacy = [
     "gradio==6.0.1",
     "kornia",
     "timm",
 ]
+
+[project.scripts]
+genrecon-download-ckpts = "genrecon.download_ckpts:main"
 
 [project.urls]
 Homepage = "https://kasothaphie.github.io/GenRecon/"
@@ -57,3 +66,43 @@ namespaces = true
 
 [tool.setuptools]
 include-package-data = true
+
+[tool.uv.sources]
+nvdiffrast = { git = "https://github.com/NVlabs/nvdiffrast.git", tag = "v0.4.0" }
+nvdiffrec-render = { git = "https://github.com/JeffreyXiang/nvdiffrec.git", branch = "renderutils" }
+cumesh = { git = "https://github.com/JeffreyXiang/CuMesh.git" }
+flex-gemm = { git = "https://github.com/JeffreyXiang/FlexGEMM.git" }
+o-voxel = { path = "o-voxel" }
+
+[tool.uv]
+no-build-isolation-package = [
+    "flash-attn",
+    "nvdiffrast",
+    "nvdiffrec-render",
+    "cumesh",
+    "flex-gemm",
+    "o-voxel",
+]
+
+[tool.uv.extra-build-dependencies]
+flash-attn = ["torch==2.6.0", "setuptools", "wheel", "ninja", "packaging"]
+nvdiffrast = ["torch==2.6.0", "setuptools", "wheel", "ninja"]
+nvdiffrec-render = ["torch==2.6.0", "setuptools", "wheel", "ninja"]
+cumesh = ["torch==2.6.0", "setuptools", "wheel", "ninja"]
+flex-gemm = ["torch==2.6.0", "setuptools", "wheel", "ninja"]
+o-voxel = ["torch==2.6.0", "setuptools", "wheel", "ninja", "numpy"]
+
+[[tool.uv.dependency-metadata]]
+name = "nvdiffrast"
+version = "0.4.0"
+requires-dist = ["numpy", "torch"]
+
+[[tool.uv.dependency-metadata]]
+name = "nvdiffrec-render"
+version = "0.0.1"
+requires-dist = ["torch"]
+
+[[tool.uv.dependency-metadata]]
+name = "flash-attn"
+version = "2.7.3"
+requires-dist = ["torch", "einops"]

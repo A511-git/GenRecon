@@ -17,7 +17,7 @@ class RotaryPositionEmbedder(nn.Module):
 
     def _get_phases(self, indices: torch.Tensor) -> torch.Tensor:
         self.freqs = self.freqs.to(indices.device)
-        phases = torch.outer(indices, self.freqs)
+        phases = torch.outer(indices.float(), self.freqs.float())
         phases = torch.polar(torch.ones_like(phases), phases)
         return phases
 
@@ -41,8 +41,8 @@ class RotaryPositionEmbedder(nn.Module):
                 [
                     phases,
                     torch.polar(
-                        torch.ones(*phases.shape[:-1], padn, device=phases.device),
-                        torch.zeros(*phases.shape[:-1], padn, device=phases.device),
+                        torch.ones(*phases.shape[:-1], padn, device=phases.device, dtype=torch.float32),
+                        torch.zeros(*phases.shape[:-1], padn, device=phases.device, dtype=torch.float32),
                     ),
                 ],
                 dim=-1,

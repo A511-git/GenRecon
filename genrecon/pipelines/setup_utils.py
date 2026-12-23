@@ -322,20 +322,17 @@ def log_host_ram(label: str) -> None:
 
 def cast_model_floating_tensors(model: nn.Module, dtype: torch.dtype) -> None:
     for tensor in list(model.parameters()) + list(model.buffers()):
-        if tensor.is_floating_point() and tensor.dtype != dtype:
-            tensor.data = tensor.data.to(dtype=dtype)
+        if tensor.is_complex() or not tensor.is_floating_point() or tensor.dtype == dtype:
+            continue
+        tensor.data = tensor.data.to(dtype=dtype)
 
 
 def build_and_load_model(flow_cfg: dict, ckpt_path: str) -> tuple[nn.Module, dict]:
     dtype = resolve_reduced_dtype(torch.bfloat16)
-    previous_dtype = torch.get_default_dtype()
-    torch.set_default_dtype(dtype)
-    try:
-        model = build_single_model(edict(flow_cfg))
-    finally:
-        torch.set_default_dtype(previous_dtype)
-    # Keep the empty model in the inference dtype so a 5 GB float32 build never
-    # sits in RAM next to a 5.1 GB checkpoint.
+    # Build in the process default dtype. RoPE uses torch.polar, which rejects bf16.
+    model = build_single_model(edict(flow_cfg))
+    # Cast before reading the checkpoint so the empty model is not a second
+    # full-size float32 copy sitting next to the checkpoint tensors.
     coerce_model_to_reduced_dtype(model)
     align_model_dtype_modules(model)
     cast_model_floating_tensors(model, dtype)

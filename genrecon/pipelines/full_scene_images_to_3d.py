@@ -119,7 +119,7 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
             device=self.device, dtype=scene_feats.dtype
         )  # [GX*GY*GZ, 3]
 
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model.to(self.device)
         V_total = pts.shape[0]
         batch = self.proj_batch_voxels
@@ -138,7 +138,7 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
             del proj, valid, cam_emb, sub
         cond_3D_global = torch.cat(agg_chunks, dim=0).unsqueeze(0)  # [1, V, D]
         del agg_chunks
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model.cpu()
 
         D = cond_3D_global.shape[-1]
@@ -188,7 +188,7 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
         pts = (global_xyz_unique.float() + 0.5) / R + (mins.to(global_xyz_unique.device) - 0.5)
         pts = pts.to(device=self.device, dtype=scene_feats.dtype)
 
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model.to(self.device)
         S_global = pts.shape[0]
         global_xyz_dev = global_xyz_unique.to(self.device)
@@ -211,7 +211,7 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
             sub_agg = flow_model.aggregator(sub_sparse, mask_SN)  # SparseTensor [end-start, D]
             agg_chunks.append(sub_agg.feats)
             del proj, valid, feats_SND, mask_SN, sub_sparse, sub_agg
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model.cpu()
 
         # Scatter back: each chunk's original coords have deterministic row-order
@@ -282,7 +282,7 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
         gives the same result as running it per-chunk with neighbor-aware
         boundaries — no training-distribution shift.
         """
-        dec = self.models["sparse_structure_decoder"]
+        dec = None if self.low_ram else self.models["sparse_structure_decoder"]
         device = self.device
         dtype = z_s_list[0].dtype
 
@@ -301,11 +301,15 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
             count[:, :, x : x + R_lat, y : y + R_lat, zc : zc + R_lat] += 1
         joint_z = accum / count.clamp(min=1)
 
-        if self.low_vram:
+        if self.low_ram:
+            dec = self.ensure_decoder("sparse_structure_decoder")
+        elif self.low_vram:
             dec.to(device)
         decoder_dtype = next(dec.parameters()).dtype
         decoded_joint = dec(joint_z.to(dtype=decoder_dtype))
-        if self.low_vram:
+        if self.low_ram:
+            self.release_decoder("sparse_structure_decoder")
+        elif self.low_vram:
             dec.cpu()
 
         # Per-chunk: decoder upsamples R_lat → R_dec_per_chunk. Same factor at
@@ -344,9 +348,11 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
 
         Returns ``(scene_mesh, aabb, grid_size_fine, ctx, meta)``.
         """
-        dec = self.models["shape_slat_decoder"]
+        dec = self.ensure_decoder("shape_slat_decoder") if self.low_ram else self.models["shape_slat_decoder"]
         dec.set_resolution(resolution)
-        if self.low_vram:
+        if self.low_ram:
+            dec.low_vram = True
+        elif self.low_vram:
             dec.to(self.device)
             dec.low_vram = True
         scene_mesh, aabb, grid_size_fine, ctx, meta = joint_decode_shape(
@@ -357,7 +363,10 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
             max_inflated_voxels=max_inflated_voxels,
             overlap_r_in=overlap_r_in,
         )
-        if self.low_vram:
+        if self.low_ram:
+            dec.low_vram = False
+            self.release_decoder("shape_slat_decoder")
+        elif self.low_vram:
             dec.cpu()
             dec.low_vram = False
         return scene_mesh, aabb, grid_size_fine, ctx, meta
@@ -372,11 +381,13 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
         """Joint tex decode using the shape decoder's joint subdivs. Returns
         one scene-wide ``SparseTensor`` of PBR attributes in ``[0, 1]``.
         """
-        dec = self.models["tex_slat_decoder"]
-        if self.low_vram:
+        dec = self.ensure_decoder("tex_slat_decoder") if self.low_ram else self.models["tex_slat_decoder"]
+        if self.low_vram and not self.low_ram:
             dec.to(self.device)
         out = joint_decode_tex(dec, slats, ctx, relative_transl)
-        if self.low_vram:
+        if self.low_ram:
+            self.release_decoder("tex_slat_decoder")
+        elif self.low_vram:
             dec.cpu()
         return out
 
@@ -438,9 +449,13 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
         else:
             scene_feats_stage = scene_feats_512
             cond2d_feats_stage = cond2d_feats_512
+        if self.low_ram:
+            self.release_image_cond_model()
 
         # ── Stage 1: Sparse structure ─────────────────────────────────────────
-        ss_model = self.models["sparse_structure_flow_model"]
+        ss_model = self.get_flow_model("sparse_structure_flow_model")
+        if self.low_ram:
+            self.prefetch_flow_model(shape_model_key)
         scene_ext_ss, scene_intr_ss = self._prep_extrinsics_intrinsics(
             sel.scene_extrinsics_c0,
             sel.scene_intrinsics,
@@ -470,7 +485,7 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
         ]
         params_ss = {**self.sparse_structure_sampler_params, **sparse_structure_sampler_params}
 
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             ss_model.to(self.device)
         with _amp_ctx(ss_model):
             z_s_list = MultiDiffusionOrchestrator(self.sparse_structure_sampler).sample(
@@ -482,7 +497,9 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
                 **params_ss,
                 tqdm_desc="Sampling sparse structure",
             )
-        if self.low_vram:
+        if self.low_ram:
+            self.release_flow_model("sparse_structure_flow_model")
+        elif self.low_vram:
             ss_model.cpu()
         del ss_conds, noise_ss
 
@@ -491,7 +508,9 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
         del z_s_list
 
         # ── Stage 2: Shape SLat ───────────────────────────────────────────────
-        shape_model = self.models[shape_model_key]
+        shape_model = self.get_flow_model(shape_model_key)
+        if self.low_ram:
+            self.prefetch_flow_model(tex_model_key)
         coords_list = self.extract_coords_from_occ_logits(
             aggr_occ_logit_list,
             ss_res,
@@ -527,7 +546,7 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
         ]
         params_shape = {**self.shape_slat_sampler_params, **shape_slat_sampler_params}
 
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             shape_model.to(self.device)
         with _amp_ctx(shape_model):
             shape_slat_raw = MultiDiffusionOrchestrator(self.shape_slat_sampler).sample(
@@ -539,7 +558,9 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
                 **params_shape,
                 tqdm_desc="Sampling shape SLat",
             )
-        if self.low_vram:
+        if self.low_ram:
+            self.release_flow_model(shape_model_key)
+        elif self.low_vram:
             shape_model.cpu()
         del shape_conds, noise_shape
 
@@ -547,7 +568,7 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
         del shape_slat_raw
 
         # ── Stage 3: Tex SLat ─────────────────────────────────────────────────
-        tex_model = self.models[tex_model_key]
+        tex_model = self.get_flow_model(tex_model_key)
         tex_std = torch.tensor(self.tex_slat_normalization["std"])[None].to(self.device)
         tex_mean = torch.tensor(self.tex_slat_normalization["mean"])[None].to(self.device)
 
@@ -582,7 +603,7 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
         chunk_kwargs_tex = [{"concat_cond": sn} for sn in shape_slat_norm]
         params_tex = {**self.tex_slat_sampler_params, **tex_slat_sampler_params}
 
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             tex_model.to(self.device)
         with _amp_ctx(tex_model):
             tex_slat_raw = MultiDiffusionOrchestrator(self.tex_slat_sampler).sample(
@@ -595,7 +616,9 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
                 tqdm_desc="Sampling texture SLat",
                 chunk_kwargs=chunk_kwargs_tex,
             )
-        if self.low_vram:
+        if self.low_ram:
+            self.release_flow_model(tex_model_key)
+        elif self.low_vram:
             tex_model.cpu()
         del tex_conds, noise_tex, chunk_kwargs_tex, shape_slat_norm
 

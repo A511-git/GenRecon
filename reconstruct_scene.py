@@ -184,6 +184,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--pipeline", choices=["512"], default="512")
     parser.add_argument(
+        "--low_ram",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Load one flow checkpoint at a time and keep at most one flow model in CPU RAM "
+        "(on by default; disable with --no-low_ram).",
+    )
+    parser.add_argument(
         "--pipeline_config",
         default=None,
         help="Path to a pipeline config .json (sampler configs etc). "
@@ -338,6 +345,7 @@ def main() -> None:
             f"tex_slat_flow_model_{args.pipeline}": args.tex_ckpt,
         },
         pipeline_config_file=args.pipeline_config,
+        low_ram=args.low_ram,
     )
     if args.proj_batch_voxels is not None:
         pipeline.proj_batch_voxels = args.proj_batch_voxels
@@ -423,7 +431,7 @@ def main() -> None:
         occ_threshold=args.occ_threshold,
     )
 
-    coords_resolution = pipeline.models[f"shape_slat_flow_model_{args.pipeline}"].resolution
+    coords_resolution = pipeline.get_flow_model_resolution(f"shape_slat_flow_model_{args.pipeline}")
 
     if args.validation_crop_idx is not None:
         # Chunk-local save: the GT GLB at crops/<id>_<idx>.glb lives in this exact frame,

@@ -4,6 +4,7 @@ import torch.nn as nn
 from ..modules import sparse as sp
 
 _BF16_FALLBACK_LOGGED = False
+_RESOLVED_BF16_DTYPE: torch.dtype | None = None
 
 MIX_PRECISION_MODULES = (
     nn.Conv1d,
@@ -73,15 +74,19 @@ def resolve_reduced_dtype(requested: torch.dtype) -> torch.dtype:
     """
     Keep the requested dtype, except map bfloat16 to float16 when bf16 is unavailable.
     """
-    global _BF16_FALLBACK_LOGGED
+    global _BF16_FALLBACK_LOGGED, _RESOLVED_BF16_DTYPE
     if requested != torch.bfloat16:
         return requested
+    if _RESOLVED_BF16_DTYPE is not None:
+        return _RESOLVED_BF16_DTYPE
     if bf16_supported():
-        return torch.bfloat16
+        _RESOLVED_BF16_DTYPE = torch.bfloat16
+        return _RESOLVED_BF16_DTYPE
     if not _BF16_FALLBACK_LOGGED:
         print("[dtype] bfloat16 is unavailable; falling back to float16")
         _BF16_FALLBACK_LOGGED = True
-    return torch.float16
+    _RESOLVED_BF16_DTYPE = torch.float16
+    return _RESOLVED_BF16_DTYPE
 
 
 def str_to_dtype(dtype_str: str):

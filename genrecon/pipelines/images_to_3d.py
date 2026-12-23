@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import gc
+import threading
 from collections.abc import Sequence
 from contextlib import nullcontext
 from typing import Any, Callable, Optional, Union
@@ -14,6 +16,7 @@ from ..modules.sparse import SparseTensor
 from ..representations import Mesh, MeshWithVoxel
 from .base import Pipeline
 from .setup_utils import (
+    STAGE_RESOLUTION_BY_MODEL_KEY,
     SUPPORTED_STAGE_MODEL_KEYS,
     infer_default_pipeline_type,
     init_runtime_assets,
@@ -21,8 +24,17 @@ from .setup_utils import (
     load_pretrained_model_from_args,
     load_slat_stage,
     load_sparse_flow_stage,
+    peek_slat_metadata,
+    peek_sparse_flow_metadata,
     validate_loaded_stage_resolution,
     validate_requested_stage_models,
+)
+
+SLAT_FLOW_MODEL_NAMES = {"SLatFlowModel", "ElasticSLatFlowModel"}
+DECODER_MODEL_KEYS = (
+    "sparse_structure_decoder",
+    "shape_slat_decoder",
+    "tex_slat_decoder",
 )
 
 
@@ -47,6 +59,7 @@ class ImagesTo3DPipeline(Pipeline):
         tex_slat_normalization: Optional[dict] = None,
         image_cond_model: Optional[Callable] = None,
         low_vram: bool = True,
+        low_ram: bool = False,
         default_pipeline_type: Optional[str] = None,
     ):
         super().__init__(models or {})
@@ -60,6 +73,7 @@ class ImagesTo3DPipeline(Pipeline):
         self.tex_slat_normalization = tex_slat_normalization
         self.image_cond_model = image_cond_model
         self.low_vram = low_vram
+        self.low_ram = low_ram
         self.default_pipeline_type = default_pipeline_type
         self.pbr_attr_layout = {
             "base_color": slice(0, 3),
@@ -70,14 +84,24 @@ class ImagesTo3DPipeline(Pipeline):
         self._device = "cpu"
         self._num_cond_views_by_model_key: dict[str, int] = {}
         self._image_size_by_model_key: dict[str, int] = {}
+        self._latent_resolution_by_model_key: dict[str, int] = {}
         self._checkpoint_load_report: Optional[dict[str, dict]] = None
         self._pretrained_args: Optional[dict] = None
+        self._lazy_stage_models: dict[str, str | None] = {}
+        self._lazy_decoder_keys: set[str] = set()
+        self._decoder_pretrained_source: Optional[str] = None
+        self._cpu_flow_models: dict[str, nn.Module] = {}
+        self._flow_load_lock = threading.Lock()
+        self._prefetch_thread: Optional[threading.Thread] = None
+        self._prefetch_key: Optional[str] = None
+        self._prefetch_error: Optional[BaseException] = None
 
     @classmethod
     def from_finetuned(
         cls,
         stage_models: dict[str, str | None],
         pipeline_config_file: str | None = None,
+        low_ram: bool = True,
     ) -> "ImagesTo3DPipeline":
         """Build a partially loaded pipeline from explicit pretrained or finetuned stage selections."""
         validate_requested_stage_models(stage_models)
@@ -90,11 +114,31 @@ class ImagesTo3DPipeline(Pipeline):
             args,
             requested_model_keys=set(stage_models.keys()),
             pretrained_source=cls.DEFAULT_PRETRAINED_SOURCE,
+            low_ram=low_ram,
         )
+        pipeline.low_ram = low_ram
+        # Resolve bf16/fp16 on the main thread so checkpoint prefetch never touches CUDA.
+        from ..modules.utils import resolve_reduced_dtype
+
+        resolve_reduced_dtype(torch.bfloat16)
+        if low_ram:
+            pipeline._lazy_decoder_keys = {
+                key
+                for key in DECODER_MODEL_KEYS
+                if (
+                    (key == "sparse_structure_decoder" and "sparse_structure_flow_model" in stage_models)
+                    or (key == "shape_slat_decoder" and any(k.startswith("shape_slat_flow_model_") for k in stage_models))
+                    or (key == "tex_slat_decoder" and any(k.startswith("tex_slat_flow_model_") for k in stage_models))
+                )
+            }
 
         load_report: dict[str, dict] = {}
 
         for model_key, ckpt_path in stage_models.items():
+            if low_ram:
+                pipeline._register_lazy_stage_model(model_key, ckpt_path)
+                continue
+
             if ckpt_path is None:
                 pipeline.models[model_key] = load_pretrained_model_from_args(
                     args,
@@ -102,34 +146,74 @@ class ImagesTo3DPipeline(Pipeline):
                     cls.DEFAULT_PRETRAINED_SOURCE,
                 )
                 pipeline._num_cond_views_by_model_key[model_key] = 1
+                loaded_model = pipeline.models[model_key]
+                if hasattr(loaded_model, "resolution"):
+                    pipeline._latent_resolution_by_model_key[model_key] = int(loaded_model.resolution)
                 continue
 
-            if model_key == "sparse_structure_flow_model":
-                loaded = load_sparse_flow_stage(ckpt_path=ckpt_path)
-            elif model_key.startswith("shape_slat_flow_model_"):
-                loaded = load_slat_stage(
-                    ckpt_path=ckpt_path,
-                    allowed_model_names={"SLatFlowModel", "ElasticSLatFlowModel"},
-                )
-                validate_loaded_stage_resolution(model_key, loaded.output_resolution)
-            elif model_key.startswith("tex_slat_flow_model_"):
-                loaded = load_slat_stage(
-                    ckpt_path=ckpt_path,
-                    allowed_model_names={"SLatFlowModel", "ElasticSLatFlowModel"},
-                )
-                validate_loaded_stage_resolution(model_key, loaded.output_resolution)
-            else:
-                raise ValueError(f"Unsupported stage model key: {model_key}")
-
-            pipeline.models[model_key] = loaded.model
-            pipeline._num_cond_views_by_model_key[model_key] = loaded.num_cond_views
-            if loaded.image_size is not None:
-                pipeline._image_size_by_model_key[model_key] = loaded.image_size
+            loaded = pipeline._load_stage_from_checkpoint(model_key, ckpt_path)
+            pipeline._store_loaded_stage(model_key, loaded)
             load_report[model_key] = loaded.load_report
 
         pipeline.default_pipeline_type = infer_default_pipeline_type(set(stage_models.keys()))
         pipeline._checkpoint_load_report = load_report or None
         return pipeline
+
+    def _register_lazy_stage_model(self, model_key: str, ckpt_path: str | None) -> None:
+        self._lazy_stage_models[model_key] = ckpt_path
+        if ckpt_path is None:
+            self._num_cond_views_by_model_key[model_key] = 1
+            expected_resolution = STAGE_RESOLUTION_BY_MODEL_KEY.get(model_key)
+            if expected_resolution is not None:
+                self._latent_resolution_by_model_key[model_key] = expected_resolution // 16
+            return
+
+        if model_key == "sparse_structure_flow_model":
+            meta = peek_sparse_flow_metadata(ckpt_path)
+        elif model_key.startswith("shape_slat_flow_model_") or model_key.startswith("tex_slat_flow_model_"):
+            meta = peek_slat_metadata(ckpt_path, SLAT_FLOW_MODEL_NAMES)
+            validate_loaded_stage_resolution(model_key, meta.output_resolution)
+        else:
+            raise ValueError(f"Unsupported stage model key: {model_key}")
+
+        self._num_cond_views_by_model_key[model_key] = meta.num_cond_views
+        if meta.image_size is not None:
+            self._image_size_by_model_key[model_key] = meta.image_size
+        if meta.latent_resolution is not None:
+            self._latent_resolution_by_model_key[model_key] = meta.latent_resolution
+
+    def _load_stage_from_checkpoint(self, model_key: str, ckpt_path: str):
+        if model_key == "sparse_structure_flow_model":
+            return load_sparse_flow_stage(ckpt_path=ckpt_path)
+        if model_key.startswith("shape_slat_flow_model_") or model_key.startswith("tex_slat_flow_model_"):
+            loaded = load_slat_stage(
+                ckpt_path=ckpt_path,
+                allowed_model_names=SLAT_FLOW_MODEL_NAMES,
+            )
+            validate_loaded_stage_resolution(model_key, loaded.output_resolution)
+            return loaded
+        raise ValueError(f"Unsupported stage model key: {model_key}")
+
+    def _store_loaded_stage(self, model_key: str, loaded) -> None:
+        self.models[model_key] = loaded.model
+        self._num_cond_views_by_model_key[model_key] = loaded.num_cond_views
+        if loaded.image_size is not None:
+            self._image_size_by_model_key[model_key] = loaded.image_size
+        latent_resolution = loaded.latent_resolution
+        if latent_resolution is None and hasattr(loaded.model, "resolution"):
+            latent_resolution = int(loaded.model.resolution)
+        if latent_resolution is not None:
+            self._latent_resolution_by_model_key[model_key] = latent_resolution
+        if self._checkpoint_load_report is None:
+            self._checkpoint_load_report = {}
+        self._checkpoint_load_report[model_key] = loaded.load_report
+
+    def _has_model(self, key: str) -> bool:
+        if key in self.models:
+            return True
+        if not self.low_ram:
+            return False
+        return key in self._lazy_stage_models or key in self._cpu_flow_models or key in self._lazy_decoder_keys
 
     def _require_components(
         self,
@@ -137,7 +221,7 @@ class ImagesTo3DPipeline(Pipeline):
         required_attrs: tuple[str, ...] = (),
     ) -> None:
         """Raise if the pipeline is missing any models or runtime attributes required by a later step."""
-        missing_model_keys = [key for key in required_model_keys if key not in self.models]
+        missing_model_keys = [key for key in required_model_keys if not self._has_model(key)]
         missing_attrs = [name for name in required_attrs if getattr(self, name, None) is None]
         if not missing_model_keys and not missing_attrs:
             return
@@ -188,10 +272,215 @@ class ImagesTo3DPipeline(Pipeline):
 
     def to(self, device: torch.device) -> None:
         self._device = device
+        if self.low_ram:
+            return
         if not self.low_vram:
             super().to(device)
             if self.image_cond_model is not None:
                 self.image_cond_model.to(device)
+
+    def _compute_device(self) -> torch.device:
+        device = self._device
+        if isinstance(device, torch.device):
+            return device
+        return torch.device(device)
+
+    def get_flow_model(self, model_key: str) -> nn.Module:
+        if self.low_ram:
+            return self.ensure_flow_model(model_key)
+        model = self.models.get(model_key)
+        if model is None:
+            raise RuntimeError(f"Flow model '{model_key}' is not loaded.")
+        return model
+
+    def get_flow_model_resolution(self, model_key: str) -> int:
+        if model_key in self.models and hasattr(self.models[model_key], "resolution"):
+            return int(self.models[model_key].resolution)
+        if model_key in self._latent_resolution_by_model_key:
+            return self._latent_resolution_by_model_key[model_key]
+        raise RuntimeError(f"No latent resolution is registered for '{model_key}'.")
+
+    def _release_host_memory(self) -> None:
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def _join_prefetch(self) -> None:
+        thread = self._prefetch_thread
+        if thread is None:
+            return
+        thread.join()
+        self._prefetch_thread = None
+        error = self._prefetch_error
+        self._prefetch_error = None
+        if error is not None:
+            raise error
+
+    def _cpu_flow_model_count(self) -> int:
+        count = len(self._cpu_flow_models)
+        for key, model in self.models.items():
+            if key not in SUPPORTED_STAGE_MODEL_KEYS:
+                continue
+            try:
+                device = next(model.parameters()).device
+            except StopIteration:
+                continue
+            if device.type == "cpu":
+                count += 1
+        return count
+
+    def _load_flow_model_cpu(self, model_key: str) -> nn.Module:
+        print(f"[low_ram] loading {model_key} into CPU RAM")
+        ckpt_path = self._lazy_stage_models.get(model_key)
+        if ckpt_path is None and model_key not in self._lazy_stage_models:
+            raise RuntimeError(f"No checkpoint is registered for '{model_key}'.")
+        if ckpt_path is None:
+            model = load_pretrained_model_from_args(
+                self._pretrained_args,
+                model_key,
+                self.DEFAULT_PRETRAINED_SOURCE,
+            )
+            self._num_cond_views_by_model_key.setdefault(model_key, 1)
+            if hasattr(model, "resolution"):
+                self._latent_resolution_by_model_key[model_key] = int(model.resolution)
+            return model.eval()
+
+        loaded = self._load_stage_from_checkpoint(model_key, ckpt_path)
+        self._num_cond_views_by_model_key[model_key] = loaded.num_cond_views
+        if loaded.image_size is not None:
+            self._image_size_by_model_key[model_key] = loaded.image_size
+        if loaded.latent_resolution is not None:
+            self._latent_resolution_by_model_key[model_key] = loaded.latent_resolution
+        if self._checkpoint_load_report is None:
+            self._checkpoint_load_report = {}
+        self._checkpoint_load_report[model_key] = loaded.load_report
+        return loaded.model
+
+    def prefetch_flow_model(self, model_key: str) -> None:
+        if not self.low_ram:
+            return
+        if model_key not in self._lazy_stage_models:
+            return
+        if model_key in self.models or model_key in self._cpu_flow_models:
+            return
+        if self._prefetch_thread is not None:
+            if self._prefetch_key == model_key:
+                return
+            self._join_prefetch()
+            if model_key in self.models or model_key in self._cpu_flow_models:
+                return
+        if self._cpu_flow_model_count() >= 1:
+            return
+
+        self._prefetch_key = model_key
+        self._prefetch_error = None
+
+        def _worker() -> None:
+            try:
+                model = self._load_flow_model_cpu(model_key)
+                with self._flow_load_lock:
+                    self._cpu_flow_models[model_key] = model
+            except BaseException as exc:
+                self._prefetch_error = exc
+
+        print(f"[low_ram] prefetching {model_key}")
+        thread = threading.Thread(target=_worker, name=f"prefetch-{model_key}", daemon=True)
+        self._prefetch_thread = thread
+        thread.start()
+
+    def ensure_flow_model(self, model_key: str) -> nn.Module:
+        if not self.low_ram:
+            model = self.models.get(model_key)
+            if model is None:
+                raise RuntimeError(f"Flow model '{model_key}' is not loaded.")
+            return model
+
+        self._join_prefetch()
+        with self._flow_load_lock:
+            if model_key in self.models:
+                model = self.models[model_key]
+            elif model_key in self._cpu_flow_models:
+                model = self._cpu_flow_models.pop(model_key)
+                self.models[model_key] = model
+            else:
+                model = None
+        if model is None:
+            if self._cpu_flow_model_count() >= 1:
+                raise RuntimeError(
+                    f"Cannot load '{model_key}' while another flow model is still in CPU RAM."
+                )
+            model = self._load_flow_model_cpu(model_key)
+            self.models[model_key] = model
+
+        device = self._compute_device()
+        model.to(device)
+        self._release_host_memory()
+        return model
+
+    def release_flow_model(self, model_key: str) -> None:
+        if not self.low_ram:
+            if self.low_vram and model_key in self.models:
+                self.models[model_key].cpu()
+            return
+        model = self.models.pop(model_key, None)
+        cpu_model = self._cpu_flow_models.pop(model_key, None)
+        del model
+        del cpu_model
+        self._release_host_memory()
+        print(f"[low_ram] released {model_key}")
+
+    def ensure_decoder(self, model_key: str) -> nn.Module:
+        if model_key not in self.models:
+            if not self.low_ram or model_key not in self._lazy_decoder_keys:
+                raise RuntimeError(f"Decoder '{model_key}' is not loaded.")
+            print(f"[low_ram] loading {model_key}")
+            self.models[model_key] = load_pretrained_model_from_args(
+                self._pretrained_args,
+                model_key,
+                self._decoder_pretrained_source or self.DEFAULT_PRETRAINED_SOURCE,
+            )
+        decoder = self.models[model_key]
+        if self.low_ram or self.low_vram:
+            decoder.to(self._compute_device())
+        return decoder
+
+    def release_decoder(self, model_key: str) -> None:
+        if not self.low_ram:
+            if self.low_vram and model_key in self.models:
+                self.models[model_key].cpu()
+            return
+        decoder = self.models.pop(model_key, None)
+        del decoder
+        self._release_host_memory()
+        print(f"[low_ram] released {model_key}")
+
+    def release_image_cond_model(self) -> None:
+        if not self.low_ram or self.image_cond_model is None:
+            return
+        self.image_cond_model.cpu()
+        self.image_cond_model = None
+        self._release_host_memory()
+        print("[low_ram] released image_cond_model")
+
+    def next_flow_model_key(self, model_key: str, pipeline_type: str | None = None) -> str | None:
+        pipeline_type = pipeline_type or self.default_pipeline_type
+        if pipeline_type not in {"512", "1024"}:
+            return None
+        order = [
+            "sparse_structure_flow_model",
+            f"shape_slat_flow_model_{pipeline_type}",
+            f"tex_slat_flow_model_{pipeline_type}",
+        ]
+        try:
+            idx = order.index(model_key)
+        except ValueError:
+            return None
+        if idx + 1 >= len(order):
+            return None
+        nxt = order[idx + 1]
+        if nxt in self._lazy_stage_models or nxt in self.models:
+            return nxt
+        return None
 
     @staticmethod
     def _pil_to_tensor(image: Image.Image, resolution: int) -> torch.Tensor:
@@ -242,7 +531,10 @@ class ImagesTo3DPipeline(Pipeline):
         num_cond_views: Optional[int] = None,
     ) -> dict:
         self._require_components(required_attrs=("image_cond_model",))
-        flow_model = self.models.get(model_key)
+        if self.low_ram and self._has_model(model_key):
+            flow_model = self.ensure_flow_model(model_key)
+        else:
+            flow_model = self.models.get(model_key)
 
         num_views = (
             num_cond_views if num_cond_views is not None else self._num_cond_views_by_model_key.get(model_key, 1)
@@ -304,7 +596,7 @@ class ImagesTo3DPipeline(Pipeline):
                     coords=coords,
                 )
             flow_model_on_device = False
-            if self.low_vram:
+            if self.low_vram and not self.low_ram:
                 flow_model.to(self.device)
                 flow_model_on_device = True
             cond_3D = flow_model.get_3D_cond(img_feats_all, stage_extrinsics, stage_intrinsics, x_0)
@@ -338,7 +630,11 @@ class ImagesTo3DPipeline(Pipeline):
             required_attrs=("sparse_structure_sampler", "sparse_structure_sampler_params"),
         )
 
-        flow_model = self.models["sparse_structure_flow_model"]
+        flow_model = (
+            self.ensure_flow_model("sparse_structure_flow_model")
+            if self.low_ram
+            else self.models["sparse_structure_flow_model"]
+        )
         reso = flow_model.resolution
         in_channels = flow_model.in_channels
         noise_dtype = flow_model.dtype if hasattr(flow_model, "dtype") else torch.float32
@@ -352,7 +648,7 @@ class ImagesTo3DPipeline(Pipeline):
         }
         if inpaint_constr is not None:
             sample_kwargs["inpaint_constr"] = inpaint_constr
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model.to(self.device)
         amp_context = (
             torch.autocast(device_type="cuda", dtype=flow_model.dtype)
@@ -361,19 +657,21 @@ class ImagesTo3DPipeline(Pipeline):
         )
         with amp_context:
             z_s = self.sparse_structure_sampler.sample(flow_model, noise, **sample_kwargs).samples
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model.cpu()
         return z_s
 
     def decode_sparse_structure_latent_to_logit(self, resolution: int, z_s: torch.Tensor) -> torch.Tensor:
         self._require_components(required_model_keys=("sparse_structure_decoder",))
 
-        decoder = self.models["sparse_structure_decoder"]
-        if self.low_vram:
+        decoder = self.ensure_decoder("sparse_structure_decoder") if self.low_ram else self.models["sparse_structure_decoder"]
+        if self.low_vram and not self.low_ram:
             decoder.to(self.device)
         decoder_dtype = next(decoder.parameters()).dtype
         decoded = decoder(z_s.to(dtype=decoder_dtype))
-        if self.low_vram:
+        if self.low_ram:
+            self.release_decoder("sparse_structure_decoder")
+        elif self.low_vram:
             decoder.cpu()
 
         if resolution != decoded.shape[2]:
@@ -385,12 +683,14 @@ class ImagesTo3DPipeline(Pipeline):
     def decode_sparse_structure_latent(self, resolution: int, z_s: torch.Tensor) -> torch.Tensor:
         self._require_components(required_model_keys=("sparse_structure_decoder",))
 
-        decoder = self.models["sparse_structure_decoder"]
-        if self.low_vram:
+        decoder = self.ensure_decoder("sparse_structure_decoder") if self.low_ram else self.models["sparse_structure_decoder"]
+        if self.low_vram and not self.low_ram:
             decoder.to(self.device)
         decoder_dtype = next(decoder.parameters()).dtype
         decoded = decoder(z_s.to(dtype=decoder_dtype)) > 0
-        if self.low_vram:
+        if self.low_ram:
+            self.release_decoder("sparse_structure_decoder")
+        elif self.low_vram:
             decoder.cpu()
 
         if resolution != decoded.shape[2]:
@@ -432,10 +732,10 @@ class ImagesTo3DPipeline(Pipeline):
                 x0=(inpaint_constr.x0 - mean) / std,
             )
             sample_kwargs["inpaint_constr"] = normalized_inpaint_constr
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model.to(self.device)
         slat = self.shape_slat_sampler.sample(flow_model, noise, **sample_kwargs).samples
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model.cpu()
 
         slat = slat * std + mean
@@ -480,20 +780,22 @@ class ImagesTo3DPipeline(Pipeline):
                 x0=(inpaint_constr_lr.x0 - mean) / std,
             )
             sample_kwargs["inpaint_constr"] = normalized_inpaint_constr_lr
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model_lr.to(self.device)
         slat = self.shape_slat_sampler.sample(flow_model_lr, noise, **sample_kwargs).samples
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model_lr.cpu()
 
         slat = slat * std + mean
 
-        decoder = self.models["shape_slat_decoder"]
-        if self.low_vram:
+        decoder = self.ensure_decoder("shape_slat_decoder") if self.low_ram else self.models["shape_slat_decoder"]
+        if self.low_vram and not self.low_ram:
             decoder.to(self.device)
             decoder.low_vram = True
         hr_coords = decoder.upsample(slat, upsample_times=4)
-        if self.low_vram:
+        if self.low_ram:
+            self.release_decoder("shape_slat_decoder")
+        elif self.low_vram:
             decoder.cpu()
             decoder.low_vram = False
 
@@ -531,10 +833,10 @@ class ImagesTo3DPipeline(Pipeline):
                 x0=(inpaint_constr_hr.x0 - mean) / std,
             )
             sample_kwargs["inpaint_constr"] = normalized_inpaint_constr_hr
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model.to(self.device)
         slat = self.shape_slat_sampler.sample(flow_model, noise, **sample_kwargs).samples
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model.cpu()
 
         slat = slat * std + mean
@@ -543,13 +845,18 @@ class ImagesTo3DPipeline(Pipeline):
     def decode_shape_slat(self, slat: SparseTensor, resolution: int) -> tuple[list[Mesh], list[SparseTensor]]:
         self._require_components(required_model_keys=("shape_slat_decoder",))
 
-        decoder = self.models["shape_slat_decoder"]
+        decoder = self.ensure_decoder("shape_slat_decoder") if self.low_ram else self.models["shape_slat_decoder"]
         decoder.set_resolution(resolution)
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             decoder.to(self.device)
             decoder.low_vram = True
+        elif self.low_ram:
+            decoder.low_vram = True
         ret = decoder(slat, return_subs=True)
-        if self.low_vram:
+        if self.low_ram:
+            decoder.low_vram = False
+            self.release_decoder("shape_slat_decoder")
+        elif self.low_vram:
             decoder.cpu()
             decoder.low_vram = False
         return ret
@@ -593,10 +900,10 @@ class ImagesTo3DPipeline(Pipeline):
                 x0=(inpaint_constr.x0 - tex_mean) / tex_std,
             )
             sample_kwargs["inpaint_constr"] = normalized_inpaint_constr
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model.to(self.device)
         slat = self.tex_slat_sampler.sample(flow_model, noise, concat_cond=shape_slat, **sample_kwargs).samples
-        if self.low_vram:
+        if self.low_vram and not self.low_ram:
             flow_model.cpu()
 
         slat = slat * tex_std + tex_mean
@@ -605,11 +912,13 @@ class ImagesTo3DPipeline(Pipeline):
     def decode_tex_slat(self, slat: SparseTensor, subs: list[SparseTensor]) -> SparseTensor:
         self._require_components(required_model_keys=("tex_slat_decoder",))
 
-        decoder = self.models["tex_slat_decoder"]
-        if self.low_vram:
+        decoder = self.ensure_decoder("tex_slat_decoder") if self.low_ram else self.models["tex_slat_decoder"]
+        if self.low_vram and not self.low_ram:
             decoder.to(self.device)
         ret = decoder(slat, guide_subs=subs) * 0.5 + 0.5
-        if self.low_vram:
+        if self.low_ram:
+            self.release_decoder("tex_slat_decoder")
+        elif self.low_vram:
             decoder.cpu()
         return ret
 
@@ -729,7 +1038,7 @@ class ImagesTo3DPipeline(Pipeline):
             )
             shape_slat = self.sample_shape_slat(
                 cond_shape,
-                self.models["shape_slat_flow_model_512"],
+                self.get_flow_model("shape_slat_flow_model_512"),
                 coords,
                 shape_slat_sampler_params,
             )
@@ -747,7 +1056,7 @@ class ImagesTo3DPipeline(Pipeline):
             )
             shape_slat = self.sample_shape_slat(
                 cond_shape,
-                self.models["shape_slat_flow_model_1024"],
+                self.get_flow_model("shape_slat_flow_model_1024"),
                 coords,
                 shape_slat_sampler_params,
             )
@@ -776,8 +1085,8 @@ class ImagesTo3DPipeline(Pipeline):
             shape_slat, res = self.sample_shape_slat_cascade(
                 cond_shape_lr,
                 cond_shape_hr,
-                self.models["shape_slat_flow_model_512"],
-                self.models["shape_slat_flow_model_1024"],
+                self.get_flow_model("shape_slat_flow_model_512"),
+                self.get_flow_model("shape_slat_flow_model_1024"),
                 512,
                 1024,
                 coords,
@@ -873,7 +1182,13 @@ class ImagesTo3DPipeline(Pipeline):
             num_samples=num_samples,
         )
         ss_res = {"512": 32, "1024": 64, "1024_cascade": 32, "1536_cascade": 32}[pipeline_type]
+        if self.low_ram:
+            next_key = self.next_flow_model_key("sparse_structure_flow_model", "512" if pipeline_type != "1024" else "1024")
+            if next_key is not None:
+                self.prefetch_flow_model(next_key)
         ss_latent = self.sample_sparse_structure(cond_sparse, num_samples, sparse_structure_sampler_params)
+        if self.low_ram:
+            self.release_flow_model("sparse_structure_flow_model")
         coords = self.decode_sparse_structure_latent(ss_res, ss_latent)
 
         if pipeline_type == "512":
@@ -886,12 +1201,16 @@ class ImagesTo3DPipeline(Pipeline):
                 num_samples=num_samples,
                 coords=coords,
             )
+            if self.low_ram:
+                self.prefetch_flow_model("tex_slat_flow_model_512")
             shape_slat = self.sample_shape_slat(
                 cond_shape,
-                self.models["shape_slat_flow_model_512"],
+                self.get_flow_model("shape_slat_flow_model_512"),
                 coords,
                 shape_slat_sampler_params,
             )
+            if self.low_ram:
+                self.release_flow_model("shape_slat_flow_model_512")
             cond_tex = self.get_cond(
                 images,
                 512,
@@ -902,8 +1221,12 @@ class ImagesTo3DPipeline(Pipeline):
                 coords=shape_slat.coords,
             )
             tex_slat = self.sample_tex_slat(
-                cond_tex, self.models["tex_slat_flow_model_512"], shape_slat, tex_slat_sampler_params
+                cond_tex, self.get_flow_model("tex_slat_flow_model_512"), shape_slat, tex_slat_sampler_params
             )
+            if self.low_ram:
+                self.release_flow_model("shape_slat_flow_model_512")
+                self.release_flow_model("tex_slat_flow_model_512")
+                self.release_image_cond_model()
             res = 512
         elif pipeline_type == "1024":
             cond_shape = self.get_cond(
@@ -915,12 +1238,16 @@ class ImagesTo3DPipeline(Pipeline):
                 num_samples=num_samples,
                 coords=coords,
             )
+            if self.low_ram:
+                self.prefetch_flow_model("tex_slat_flow_model_1024")
             shape_slat = self.sample_shape_slat(
                 cond_shape,
-                self.models["shape_slat_flow_model_1024"],
+                self.get_flow_model("shape_slat_flow_model_1024"),
                 coords,
                 shape_slat_sampler_params,
             )
+            if self.low_ram:
+                self.release_flow_model("shape_slat_flow_model_1024")
             cond_tex = self.get_cond(
                 images,
                 1024,
@@ -931,8 +1258,12 @@ class ImagesTo3DPipeline(Pipeline):
                 coords=shape_slat.coords,
             )
             tex_slat = self.sample_tex_slat(
-                cond_tex, self.models["tex_slat_flow_model_1024"], shape_slat, tex_slat_sampler_params
+                cond_tex, self.get_flow_model("tex_slat_flow_model_1024"), shape_slat, tex_slat_sampler_params
             )
+            if self.low_ram:
+                self.release_flow_model("shape_slat_flow_model_1024")
+                self.release_flow_model("tex_slat_flow_model_1024")
+                self.release_image_cond_model()
             res = 1024
         elif pipeline_type == "1024_cascade":
             cond_shape_lr = self.get_cond(
@@ -956,8 +1287,8 @@ class ImagesTo3DPipeline(Pipeline):
             shape_slat, res = self.sample_shape_slat_cascade(
                 cond_shape_lr,
                 cond_shape_hr,
-                self.models["shape_slat_flow_model_512"],
-                self.models["shape_slat_flow_model_1024"],
+                self.get_flow_model("shape_slat_flow_model_512"),
+                self.get_flow_model("shape_slat_flow_model_1024"),
                 512,
                 1024,
                 coords,
@@ -974,7 +1305,7 @@ class ImagesTo3DPipeline(Pipeline):
                 coords=shape_slat.coords,
             )
             tex_slat = self.sample_tex_slat(
-                cond_tex, self.models["tex_slat_flow_model_1024"], shape_slat, tex_slat_sampler_params
+                cond_tex, self.get_flow_model("tex_slat_flow_model_1024"), shape_slat, tex_slat_sampler_params
             )
         elif pipeline_type == "1536_cascade":
             cond_shape_lr = self.get_cond(
@@ -998,8 +1329,8 @@ class ImagesTo3DPipeline(Pipeline):
             shape_slat, res = self.sample_shape_slat_cascade(
                 cond_shape_lr,
                 cond_shape_hr,
-                self.models["shape_slat_flow_model_512"],
-                self.models["shape_slat_flow_model_1024"],
+                self.get_flow_model("shape_slat_flow_model_512"),
+                self.get_flow_model("shape_slat_flow_model_1024"),
                 512,
                 1536,
                 coords,
@@ -1016,7 +1347,7 @@ class ImagesTo3DPipeline(Pipeline):
                 coords=shape_slat.coords,
             )
             tex_slat = self.sample_tex_slat(
-                cond_tex, self.models["tex_slat_flow_model_1024"], shape_slat, tex_slat_sampler_params
+                cond_tex, self.get_flow_model("tex_slat_flow_model_1024"), shape_slat, tex_slat_sampler_params
             )
         else:
             raise ValueError(f"Invalid pipeline type: {pipeline_type}")

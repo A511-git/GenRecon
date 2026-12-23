@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import json
 import os
 from dataclasses import dataclass
@@ -46,6 +47,15 @@ class LoadedStage:
     output_resolution: int | None = None
     num_cond_views: int = 1
     image_size: int | None = None
+    latent_resolution: int | None = None
+
+
+@dataclass
+class StageMetadata:
+    output_resolution: int | None = None
+    num_cond_views: int = 1
+    image_size: int | None = None
+    latent_resolution: int | None = None
 
 
 PBR_ATTR_LAYOUT = {
@@ -113,6 +123,7 @@ def init_runtime_assets(
     args: dict,
     requested_model_keys: set[str],
     pretrained_source: str,
+    low_ram: bool = False,
 ) -> None:
     pipeline.models = getattr(pipeline, "models", {})
     requested_stage_families = get_requested_stage_families(requested_model_keys)
@@ -122,10 +133,12 @@ def init_runtime_assets(
     )
     pipeline.rembg_model = None
     pipeline.low_vram = args.get("low_vram", True)
+    pipeline.low_ram = low_ram
     pipeline.default_pipeline_type = None
     pipeline.pbr_attr_layout = PBR_ATTR_LAYOUT.copy()
     pipeline._device = "cpu"
     pipeline._num_cond_views_by_model_key = {}
+    pipeline._decoder_pretrained_source = pretrained_source
 
     pipeline.sparse_structure_sampler = None
     pipeline.shape_slat_sampler = None
@@ -137,22 +150,24 @@ def init_runtime_assets(
     pipeline.tex_slat_normalization = None
 
     if "sparse_structure_flow_model" in requested_stage_families:
-        pipeline.models["sparse_structure_decoder"] = load_pretrained_model_from_args(
-            args,
-            "sparse_structure_decoder",
-            pretrained_source,
-        )
+        if not low_ram:
+            pipeline.models["sparse_structure_decoder"] = load_pretrained_model_from_args(
+                args,
+                "sparse_structure_decoder",
+                pretrained_source,
+            )
         pipeline.sparse_structure_sampler = getattr(samplers, args["sparse_structure_sampler"]["name"])(
             **args["sparse_structure_sampler"]["args"]
         )
         pipeline.sparse_structure_sampler_params = args["sparse_structure_sampler"]["params"]
 
     if "shape_slat_flow_model" in requested_stage_families:
-        pipeline.models["shape_slat_decoder"] = load_pretrained_model_from_args(
-            args,
-            "shape_slat_decoder",
-            pretrained_source,
-        )
+        if not low_ram:
+            pipeline.models["shape_slat_decoder"] = load_pretrained_model_from_args(
+                args,
+                "shape_slat_decoder",
+                pretrained_source,
+            )
         pipeline.shape_slat_sampler = getattr(samplers, args["shape_slat_sampler"]["name"])(
             **args["shape_slat_sampler"]["args"]
         )
@@ -160,11 +175,12 @@ def init_runtime_assets(
         pipeline.shape_slat_normalization = args["shape_slat_normalization"]
 
     if "tex_slat_flow_model" in requested_stage_families:
-        pipeline.models["tex_slat_decoder"] = load_pretrained_model_from_args(
-            args,
-            "tex_slat_decoder",
-            pretrained_source,
-        )
+        if not low_ram:
+            pipeline.models["tex_slat_decoder"] = load_pretrained_model_from_args(
+                args,
+                "tex_slat_decoder",
+                pretrained_source,
+            )
         pipeline.tex_slat_sampler = getattr(samplers, args["tex_slat_sampler"]["name"])(
             **args["tex_slat_sampler"]["args"]
         )
@@ -209,12 +225,14 @@ def load_sparse_flow_stage(ckpt_path: str, train_config_path: str | None = None)
     model, load_report = build_and_load_model(flow_cfg, ckpt_path)
     num_cond_views = extract_num_cond_views(train_cfg)
     image_size = extract_image_size(train_cfg)
+    latent_resolution = flow_cfg.get("args", {}).get("resolution")
     return LoadedStage(
         model=model,
         load_report=load_report,
         output_resolution=None,
         num_cond_views=num_cond_views,
         image_size=image_size,
+        latent_resolution=int(latent_resolution) if latent_resolution is not None else None,
     )
 
 
@@ -233,20 +251,63 @@ def load_slat_stage(
     output_resolution = extract_output_resolution(train_cfg, flow_cfg)
     num_cond_views = extract_num_cond_views(train_cfg)
     image_size = extract_image_size(train_cfg)
+    latent_resolution = flow_cfg.get("args", {}).get("resolution")
     return LoadedStage(
         model=model,
         load_report=load_report,
         output_resolution=output_resolution,
         num_cond_views=num_cond_views,
         image_size=image_size,
+        latent_resolution=int(latent_resolution) if latent_resolution is not None else None,
+    )
+
+
+def peek_sparse_flow_metadata(ckpt_path: str, train_config_path: str | None = None) -> StageMetadata:
+    train_cfg = load_train_config(ckpt_path, train_config_path)
+    flow_cfg = find_model_cfg(
+        train_cfg,
+        ckpt_path,
+        allowed_model_names={"SparseStructureFlowModel"},
+    )
+    latent_resolution = flow_cfg.get("args", {}).get("resolution")
+    return StageMetadata(
+        output_resolution=None,
+        num_cond_views=extract_num_cond_views(train_cfg),
+        image_size=extract_image_size(train_cfg),
+        latent_resolution=int(latent_resolution) if latent_resolution is not None else None,
+    )
+
+
+def peek_slat_metadata(
+    ckpt_path: str,
+    allowed_model_names: set[str],
+    train_config_path: str | None = None,
+) -> StageMetadata:
+    train_cfg = load_train_config(ckpt_path, train_config_path)
+    flow_cfg = find_model_cfg(
+        train_cfg,
+        ckpt_path,
+        allowed_model_names=allowed_model_names,
+    )
+    latent_resolution = flow_cfg.get("args", {}).get("resolution")
+    return StageMetadata(
+        output_resolution=extract_output_resolution(train_cfg, flow_cfg),
+        num_cond_views=extract_num_cond_views(train_cfg),
+        image_size=extract_image_size(train_cfg),
+        latent_resolution=int(latent_resolution) if latent_resolution is not None else None,
     )
 
 
 def build_and_load_model(flow_cfg: dict, ckpt_path: str) -> tuple[nn.Module, dict]:
     model = build_single_model(edict(flow_cfg))
+    # Convert before reading the checkpoint so the empty model is not a second
+    # full-size float32 copy sitting next to the checkpoint tensors.
+    coerce_model_to_reduced_dtype(model)
+    align_model_dtype_modules(model)
     load_report = load_state_dict_flexible(model, ckpt_path)
     coerce_model_to_reduced_dtype(model)
     align_model_dtype_modules(model)
+    gc.collect()
     return model.eval(), load_report
 
 
@@ -366,6 +427,7 @@ def load_state_dict_flexible(model: nn.Module, ckpt_path: str) -> dict:
 
     raw_ckpt = load_checkpoint(ckpt_path)
     state, report = extract_best_state_dict(raw_ckpt, model)
+    del raw_ckpt
     model_state = model.state_dict()
     load_result = model.load_state_dict(state, strict=False)
 
@@ -388,6 +450,9 @@ def load_state_dict_flexible(model: nn.Module, ckpt_path: str) -> dict:
             ),
         }
     )
+    del state
+    del model_state
+    gc.collect()
     return report
 
 

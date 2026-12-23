@@ -101,13 +101,13 @@ work similarly.
 
 ## 📦 Pretrained Weights
 
-We provide finetuned checkpoints for the 3 generative models. Please refer to [https://kaldir.vc.cit.tum.de/genrecon/README.md](https://kaldir.vc.cit.tum.de/genrecon/README.md) for download instructions. Alternatively, just run:
+We provide finetuned checkpoints for the 3 generative models. `reconstruct_scene.py` downloads them automatically if they are missing: Google Drive first, then the TUM mirrors.
 
-```sh
-wget https://kaldir.vc.cit.tum.de/genrecon/sparse_structure.pt
-wget https://kaldir.vc.cit.tum.de/genrecon/shape_slat.pt
-wget https://kaldir.vc.cit.tum.de/genrecon/texture_slat.pt
-```
+- sparse structure: [Google Drive](https://drive.google.com/file/d/1Pw_XdwMtFuozJuheUCZom_h4-Qz-1Sp9/view?usp=sharing), fallback [TUM](https://kaldir.vc.cit.tum.de/genrecon/sparse_structure.pt)
+- shape SLat: [Google Drive](https://drive.google.com/file/d/1TNoa_eOjGzcnXjYElUPk0m28ajWhSfz6/view?usp=sharing), fallback [TUM](https://kaldir.vc.cit.tum.de/genrecon/shape_slat.pt)
+- texture SLat: [Google Drive](https://drive.google.com/file/d/1u0seWUtGn83SuGALexvGopRSIqYBUDti/view?usp=sharing), fallback [TUM](https://kaldir.vc.cit.tum.de/genrecon/texture_slat.pt)
+
+The original TUM download instructions are at [https://kaldir.vc.cit.tum.de/genrecon/README.md](https://kaldir.vc.cit.tum.de/genrecon/README.md).
 
 
 ## 🏋️ Training

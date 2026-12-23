@@ -298,16 +298,55 @@ def peek_slat_metadata(
     )
 
 
+def host_ram_gb() -> tuple[float, float] | None:
+    try:
+        info: dict[str, int] = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                key, value = line.split(":", 1)
+                info[key] = int(value.strip().split()[0])
+        total = info["MemTotal"] / (1024 * 1024)
+        used = (info["MemTotal"] - info["MemAvailable"]) / (1024 * 1024)
+        return used, total
+    except Exception:
+        return None
+
+
+def log_host_ram(label: str) -> None:
+    ram = host_ram_gb()
+    if ram is None:
+        return
+    used, total = ram
+    print(f"[low_ram] {label}: RAM {used:.2f}/{total:.2f} GB")
+
+
+def cast_model_floating_tensors(model: nn.Module, dtype: torch.dtype) -> None:
+    for tensor in list(model.parameters()) + list(model.buffers()):
+        if tensor.is_floating_point() and tensor.dtype != dtype:
+            tensor.data = tensor.data.to(dtype=dtype)
+
+
 def build_and_load_model(flow_cfg: dict, ckpt_path: str) -> tuple[nn.Module, dict]:
-    model = build_single_model(edict(flow_cfg))
-    # Convert before reading the checkpoint so the empty model is not a second
-    # full-size float32 copy sitting next to the checkpoint tensors.
+    dtype = resolve_reduced_dtype(torch.bfloat16)
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(dtype)
+    try:
+        model = build_single_model(edict(flow_cfg))
+    finally:
+        torch.set_default_dtype(previous_dtype)
+    # Keep the empty model in the inference dtype so a 5 GB float32 build never
+    # sits in RAM next to a 5.1 GB checkpoint.
     coerce_model_to_reduced_dtype(model)
     align_model_dtype_modules(model)
+    cast_model_floating_tensors(model, dtype)
+    gc.collect()
+    log_host_ram(f"built {os.path.basename(ckpt_path)}")
     load_report = load_state_dict_flexible(model, ckpt_path)
     coerce_model_to_reduced_dtype(model)
     align_model_dtype_modules(model)
+    cast_model_floating_tensors(model, dtype)
     gc.collect()
+    log_host_ram(f"loaded {os.path.basename(ckpt_path)}")
     return model.eval(), load_report
 
 
@@ -428,18 +467,33 @@ def load_state_dict_flexible(model: nn.Module, ckpt_path: str) -> dict:
     raw_ckpt = load_checkpoint(ckpt_path)
     state, report = extract_best_state_dict(raw_ckpt, model)
     del raw_ckpt
+    gc.collect()
     model_state = model.state_dict()
-    load_result = model.load_state_dict(state, strict=False)
+    loaded_keys: list[str] = []
+    unexpected_keys: list[str] = []
+    loaded_key_set: set[str] = set()
+    for key in list(state.keys()):
+        tensor = state.pop(key)
+        target = model_state.get(key)
+        if target is None or tuple(tensor.shape) != tuple(target.shape):
+            unexpected_keys.append(key)
+            del tensor
+            continue
+        target.copy_(tensor.to(dtype=target.dtype))
+        loaded_keys.append(key)
+        loaded_key_set.add(key)
+        del tensor
+    missing_keys = [key for key in model_state if key not in loaded_key_set]
+    del state
 
     model_keys = list(model_state.keys())
-    loaded_keys = list(state.keys())
     report.update(
         {
             "checkpoint_path": ckpt_path,
-            "missing_key_count": len(load_result.missing_keys),
-            "missing_key_head": list(load_result.missing_keys[:20]),
-            "unexpected_key_count": len(load_result.unexpected_keys),
-            "unexpected_key_head": list(load_result.unexpected_keys[:20]),
+            "missing_key_count": len(missing_keys),
+            "missing_key_head": missing_keys[:20],
+            "unexpected_key_count": len(unexpected_keys),
+            "unexpected_key_head": unexpected_keys[:20],
             "model_key_prefix_counts": count_prefixed_keys(
                 model_keys,
                 ("projection.", "aggregator.", "proj_linears.", "blocks.", "input_layer.", "out_layer."),
@@ -450,7 +504,6 @@ def load_state_dict_flexible(model: nn.Module, ckpt_path: str) -> dict:
             ),
         }
     )
-    del state
     del model_state
     gc.collect()
     return report
@@ -478,10 +531,19 @@ def align_model_dtype_modules(model: nn.Module) -> None:
 
 
 def load_checkpoint(path: str) -> Any:
+    load_kwargs = {"map_location": "cpu", "weights_only": True}
     try:
-        return torch.load(path, map_location="cpu", weights_only=True)
+        return torch.load(path, mmap=True, **load_kwargs)
     except TypeError:
-        return torch.load(path, map_location="cpu")
+        try:
+            return torch.load(path, **load_kwargs)
+        except TypeError:
+            return torch.load(path, map_location="cpu")
+    except Exception:
+        try:
+            return torch.load(path, **load_kwargs)
+        except TypeError:
+            return torch.load(path, map_location="cpu")
 
 
 def tensor_state_dict(obj: Any) -> dict[str, torch.Tensor] | None:

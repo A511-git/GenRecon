@@ -24,6 +24,7 @@ from .setup_utils import (
     load_pretrained_model_from_args,
     load_slat_stage,
     load_sparse_flow_stage,
+    log_host_ram,
     peek_slat_metadata,
     peek_sparse_flow_metadata,
     validate_loaded_stage_resolution,
@@ -331,6 +332,7 @@ class ImagesTo3DPipeline(Pipeline):
 
     def _load_flow_model_cpu(self, model_key: str) -> nn.Module:
         print(f"[low_ram] loading {model_key} into CPU RAM")
+        log_host_ram(f"before {model_key}")
         ckpt_path = self._lazy_stage_models.get(model_key)
         if ckpt_path is None and model_key not in self._lazy_stage_models:
             raise RuntimeError(f"No checkpoint is registered for '{model_key}'.")
@@ -357,36 +359,10 @@ class ImagesTo3DPipeline(Pipeline):
         return loaded.model
 
     def prefetch_flow_model(self, model_key: str) -> None:
-        if not self.low_ram:
-            return
-        if model_key not in self._lazy_stage_models:
-            return
-        if model_key in self.models or model_key in self._cpu_flow_models:
-            return
-        if self._prefetch_thread is not None:
-            if self._prefetch_key == model_key:
-                return
-            self._join_prefetch()
-            if model_key in self.models or model_key in self._cpu_flow_models:
-                return
-        if self._cpu_flow_model_count() >= 1:
-            return
-
-        self._prefetch_key = model_key
-        self._prefetch_error = None
-
-        def _worker() -> None:
-            try:
-                model = self._load_flow_model_cpu(model_key)
-                with self._flow_load_lock:
-                    self._cpu_flow_models[model_key] = model
-            except BaseException as exc:
-                self._prefetch_error = exc
-
-        print(f"[low_ram] prefetching {model_key}")
-        thread = threading.Thread(target=_worker, name=f"prefetch-{model_key}", daemon=True)
-        self._prefetch_thread = thread
-        thread.start()
+        # A 5.1 GB SLat checkpoint cannot be opened in the background on a
+        # 12 GB Colab machine. Load the next model only after the current one
+        # has been released.
+        return
 
     def ensure_flow_model(self, model_key: str) -> nn.Module:
         if not self.low_ram:

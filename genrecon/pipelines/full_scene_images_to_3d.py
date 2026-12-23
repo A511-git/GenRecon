@@ -451,11 +451,15 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
             cond2d_feats_stage = cond2d_feats_512
         if self.low_ram:
             self.release_image_cond_model()
+            sel.scene_images_512 = torch.empty(0)
+            sel.scene_images_1024 = torch.empty(0)
+            sel.cond2d_images_512 = []
+            sel.cond2d_images_1024 = []
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
         # ── Stage 1: Sparse structure ─────────────────────────────────────────
         ss_model = self.get_flow_model("sparse_structure_flow_model")
-        if self.low_ram:
-            self.prefetch_flow_model(shape_model_key)
         scene_ext_ss, scene_intr_ss = self._prep_extrinsics_intrinsics(
             sel.scene_extrinsics_c0,
             sel.scene_intrinsics,
@@ -509,8 +513,6 @@ class FullSceneImagesTo3DPipeline(ImagesTo3DPipeline):
 
         # ── Stage 2: Shape SLat ───────────────────────────────────────────────
         shape_model = self.get_flow_model(shape_model_key)
-        if self.low_ram:
-            self.prefetch_flow_model(tex_model_key)
         coords_list = self.extract_coords_from_occ_logits(
             aggr_occ_logit_list,
             ss_res,

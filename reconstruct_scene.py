@@ -415,6 +415,10 @@ def main() -> None:
             arr = (img.permute(1, 2, 0).clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
             Image.fromarray(arr).save(chunk_dir / "cond2d.png")
 
+    if args.pipeline == "512":
+        sel.scene_images_1024 = torch.empty(0)
+        sel.cond2d_images_1024 = []
+
     ss_sampler_params: dict = {}
 
     slat_sampler_params: dict = {}
